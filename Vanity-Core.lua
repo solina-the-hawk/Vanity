@@ -3,7 +3,7 @@
 -- A central script interface for Mudlet, allowing you to easily swap and
 -- build character descriptions in Achaea without relying on XML packages.
 -- Author: Solina (https://github.com/solina-the-hawk/vanity/)
--- Version: 1.2.0
+-- Version: 1.2.5
 -- =========================================================================
 Vanity = Vanity or {}
 
@@ -29,6 +29,7 @@ Vanity.config = {
     debug = false
 }
 
+Vanity.currentDescription = Vanity.currentDescription or nil
 Vanity.descriptions = Vanity.descriptions or {}
 Vanity.elements = Vanity.elements or {}
 Vanity.addon = Vanity.addon or { text = "", enabled = false }
@@ -39,6 +40,25 @@ Vanity.accents = Vanity.accents or {}
 Vanity.currentVoice = Vanity.currentVoice or "None"
 Vanity.currentAccent = Vanity.currentAccent or "None"
 Vanity.lastRoom = Vanity.lastRoom or 0
+Vanity.level = Vanity.level or 0
+Vanity.hasPoses = Vanity.hasPoses or false
+Vanity.disablePoses = Vanity.disablePoses or false
+Vanity.naturalDescription = Vanity.naturalDescription or nil
+Vanity.hasMetamorphosis = Vanity.hasMetamorphosis or false
+Vanity.currentForm = Vanity.currentForm or "None"
+Vanity.morphs = Vanity.morphs or {}
+Vanity.preMorphDescription = Vanity.preMorphDescription or nil
+Vanity.preMorphMode = Vanity.preMorphMode or nil
+Vanity.preMorphPose = Vanity.preMorphPose or nil
+Vanity.preMorphVoice = Vanity.preMorphVoice or nil
+Vanity.preMorphAccent = Vanity.preMorphAccent or nil
+Vanity.pendingMorph = Vanity.pendingMorph or nil
+Vanity.knownForms = {
+    "squirrel", "wildcat", "wolf", "turtle", "jackdaw",
+    "cheetah", "owl", "hyena", "condor", "gopher",
+    "sloth", "bear", "nightingale", "elephant", "wolverine",
+    "icewyrm", "eagle", "gorilla", "jaguar", "basilisk"
+}
 
 -- Complex Mode Variables
 Vanity.phrases = Vanity.phrases or {}
@@ -178,6 +198,7 @@ function Vanity.save()
     local data = {
         config_mode = Vanity.config.mode,
         descriptions = Vanity.descriptions,
+        currentDescription = Vanity.currentDescription,
         elements = Vanity.elements,
         addon = Vanity.addon,
         poses = Vanity.poses,
@@ -186,6 +207,18 @@ function Vanity.save()
         accents = Vanity.accents,
         currentVoice = Vanity.currentVoice,
         currentAccent = Vanity.currentAccent,
+        level = Vanity.level,
+        hasPoses = Vanity.hasPoses,
+        disablePoses = Vanity.disablePoses,
+        naturalDescription = Vanity.naturalDescription,
+        hasMetamorphosis = Vanity.hasMetamorphosis,
+        currentForm = Vanity.currentForm,
+        morphs = Vanity.morphs,
+        preMorphDescription = Vanity.preMorphDescription,
+        preMorphMode = Vanity.preMorphMode,
+        preMorphPose = Vanity.preMorphPose,
+        preMorphVoice = Vanity.preMorphVoice,
+        preMorphAccent = Vanity.preMorphAccent,
         phrases = Vanity.phrases,
         activeSlots = Vanity.activeSlots,
         slotBindings = Vanity.slotBindings
@@ -222,6 +255,7 @@ function Vanity.load()
         Vanity.activeSlots = data.activeSlots or {}
         Vanity.slotBindings = data.slotBindings or {}
         Vanity.descriptions = data.descriptions or {}
+        Vanity.currentDescription = data.currentDescription or nil
         Vanity.elements = data.elements or data.components or {} 
         Vanity.addon = data.addon or { text = "", enabled = false }
         Vanity.poses = data.poses or {}
@@ -230,6 +264,43 @@ function Vanity.load()
         Vanity.accents = data.accents or {}
         Vanity.currentVoice = data.currentVoice or "None"
         Vanity.currentAccent = data.currentAccent or "None"
+        Vanity.level = data.level or Vanity.level or 0
+        if data.hasPoses ~= nil then
+            Vanity.hasPoses = data.hasPoses
+        elseif Vanity.level and Vanity.level > 0 then
+            Vanity.hasPoses = (Vanity.level >= 50)
+        else
+            Vanity.hasPoses = false
+        end
+        if data.disablePoses ~= nil then
+            Vanity.disablePoses = data.disablePoses
+        end
+        Vanity.naturalDescription = data.naturalDescription or nil
+        Vanity.hasMetamorphosis = data.hasMetamorphosis or false
+        Vanity.currentForm = data.currentForm or "None"
+        Vanity.morphs = data.morphs or {}
+        
+        -- Purge any accidental natural mappings from morphs and assign to naturalDescription
+        for _, reserved in ipairs({"natural", "normal", "default", "mortal"}) do
+            if Vanity.morphs[reserved] then
+                if not Vanity.naturalDescription and Vanity.descriptions[reserved] then
+                    Vanity.naturalDescription = reserved
+                end
+                Vanity.morphs[reserved] = nil
+            end
+        end
+        
+        Vanity.preMorphDescription = data.preMorphDescription or nil
+        Vanity.preMorphMode = data.preMorphMode or nil
+        Vanity.preMorphPose = data.preMorphPose or nil
+        Vanity.preMorphVoice = data.preMorphVoice or nil
+        Vanity.preMorphAccent = data.preMorphAccent or nil
+        
+        for form, val in pairs(Vanity.morphs) do
+            if type(val) == "string" then
+                Vanity.morphs[form] = { desc = val }
+            end
+        end
         
         local oldPhrases = data.phrases or {}
         Vanity.phrases = {}
@@ -362,13 +433,20 @@ function Vanity.deleteDescription(keyword, confirmText)
         return
     end
     
-    if confirmText ~= "CONFIRM" then
+    local confirm = confirmText and confirmText:match("^%s*(.-)%s*$"):upper() or ""
+    if confirm ~= "CONFIRM" then
         Vanity.echo(string.format("%sTo delete this description, you must type: %svanity delete %s CONFIRM<reset>", c.warning, c.highlight, keyword))
         return
     end
     
     local name = Vanity.descriptions[keyword].name
     Vanity.descriptions[keyword] = nil
+    if Vanity.currentDescription == keyword then
+        Vanity.currentDescription = nil
+    end
+    if Vanity.preMorphDescription == keyword then
+        Vanity.preMorphDescription = nil
+    end
     Vanity.save()
     Vanity.echo(string.format("%sDescription [%s%s%s] '%s%s%s' deleted.<reset>", c.text, c.highlight, keyword, c.text, c.highlight, name, c.text))
 end
@@ -394,7 +472,14 @@ function Vanity.useDescription(keyword)
             Vanity.echo(string.format("%sWARNING: With your add-on, the description is %d characters. You are very close to the %d limit!<reset>", c.warning, length, max))
         end
         
+        Vanity.currentDescription = keyword
+        
         Vanity.gagEcho()
+        if not Vanity.naturalDescription and not Vanity.isMorphKeyword(keyword) and Vanity.currentForm == "None" then
+            Vanity.naturalDescription = keyword
+            Vanity.save()
+        end
+
         send("DESCRIBE SELF " .. finalContent)
         
         local addonMsg = (Vanity.addon.enabled and Vanity.addon.text ~= "") and " (with add-on)" or ""
@@ -673,6 +758,8 @@ function Vanity.useComplexDescription()
         Vanity.echo(string.format("%sWARNING: Compiled description is %d chars. You are very close to the %d limit!<reset>", c.warning, length, max))
     end
     
+    Vanity.currentDescription = "[Complex]"
+    
     Vanity.gagEcho()
     send("DESCRIBE SELF " .. finalContent)
     
@@ -757,8 +844,13 @@ function Vanity.updatePose(keyword, text)
 end
 
 function Vanity.usePose(keyword, isTemp)
-    keyword = keyword:lower()
     local c = Vanity.config.colors
+    if not Vanity.hasPoses or Vanity.disablePoses then
+        Vanity.echo(string.format("%sPose system is unavailable until level 50.<reset>", c.error))
+        return
+    end
+    
+    keyword = keyword:lower()
     if not Vanity.poses[keyword] then
         Vanity.echo(string.format("%sPose keyword '%s' not found.<reset>", c.error, keyword))
         return
@@ -776,6 +868,11 @@ end
 
 function Vanity.clearPose()
     local c = Vanity.config.colors
+    if not Vanity.hasPoses or Vanity.disablePoses then
+        Vanity.echo(string.format("%sPose system is unavailable until level 50.<reset>", c.error))
+        return
+    end
+    
     send("UNPOSE")
     Vanity.currentPose = { type = "None", text = "Not set" }
     Vanity.save()
@@ -882,6 +979,38 @@ function Vanity.deleteVocal(vType, keyword)
     else
         Vanity.echo(string.format("%s%s keyword '%s' not found.<reset>", c.error, vType:gsub("^%l", string.upper), keyword))
     end
+end
+
+function Vanity.listVocals(vType)
+    vType = vType:lower()
+    local targetTable = (vType == "voice") and Vanity.voices or Vanity.accents
+    local currentActive = (vType == "voice") and Vanity.currentVoice or Vanity.currentAccent
+    local title = (vType == "voice") and "V O I C E S" or "A C C E N T S"
+    local c = Vanity.config.colors
+
+    cecho(string.format("\n%s=======================================================================<reset>", c.border))
+    cecho(string.format("\n%s                        V A N I T Y   %s                      <reset>", c.border, title))
+    cecho(string.format("\n%s=======================================================================<reset>\n", c.border))
+
+    local count = 0
+    local maxKeyLen = 10
+    for k, _ in pairs(targetTable) do
+        if #k > maxKeyLen then maxKeyLen = #k end
+    end
+
+    for keyword, text in pairs(targetTable) do
+        local keyPad = keyword .. string.rep(" ", maxKeyLen - #keyword)
+        local isActive = (currentActive == text) and string.format(" %s[Active]<reset>", c.highlight) or ""
+        cecho("  ")
+        cechoLink(string.format("%s[%s]<reset>", c.highlight, keyPad), string.format([[Vanity.useVocal("%s", "%s")]], vType, keyword), "Click to activate this " .. vType, true)
+        cecho(string.format(" %s: %s%s%s\n", c.prefix, c.text, text, isActive))
+        count = count + 1
+    end
+
+    if count == 0 then
+        cecho(string.format("\n  %sNo %ss saved yet. Use %svanity %s add <keyword> <text>%s to create one.<reset>\n", c.text, vType, c.highlight, vType, c.text))
+    end
+    cecho(string.format("\n%s=======================================================================<reset>\n", c.border))
 end
 
 -- =========================================================================
@@ -998,12 +1127,360 @@ function Vanity.clearAddon()
 end
 
 -- =========================================================================
+-- Metamorphosis & Morph Features
+-- =========================================================================
+function Vanity.isMorphKeyword(keyword)
+    if not keyword then return false end
+    keyword = keyword:lower():match("^%s*(.-)%s*$")
+    if keyword == "natural" or keyword == "normal" or keyword == "default" or keyword == "mortal" then
+        return false
+    end
+    if table.contains(Vanity.knownForms, keyword) then return true end
+    for form, profile in pairs(Vanity.morphs) do
+        if form ~= "natural" and form ~= "normal" and form ~= "default" and form ~= "mortal" then
+        if form == keyword then return true end
+        if type(profile) == "table" and profile.desc and profile.desc:lower() == keyword then return true end
+        if type(profile) == "string" and profile:lower() == keyword then return true end
+        end
+    end
+    return false
+end
+
+function Vanity.setNaturalDescription(keyword)
+    local c = Vanity.config.colors
+    if not keyword or keyword == "" or keyword == "clear" or keyword == "none" then
+        Vanity.naturalDescription = nil
+        Vanity.save()
+        Vanity.echo(string.format("%sCleared natural description setting.<reset>", c.text))
+        return
+    end
+    keyword = keyword:lower():match("^%s*(.-)%s*$")
+    if not Vanity.descriptions[keyword] then
+        Vanity.echo(string.format("%sKeyword '%s' not found in saved descriptions.<reset>", c.error, keyword))
+        return
+    end
+    Vanity.naturalDescription = keyword
+    Vanity.save()
+    Vanity.echo(string.format("%sSet default natural description to [%s%s%s] '%s%s%s'.<reset>",
+        c.text, c.highlight, keyword, c.text, c.highlight, Vanity.descriptions[keyword].name, c.text))
+end
+
+function Vanity.getMorphProfile(form)
+    form = form:lower():trim()
+    local profile = Vanity.morphs[form]
+    if not profile then
+        return { desc = form, pose = form, voice = form, accent = form }
+    end
+    if type(profile) == "string" then
+        return { desc = profile, pose = form, voice = form, accent = form }
+    end
+    return {
+        desc = profile.desc or form,
+        pose = profile.pose or form,
+        voice = profile.voice or form,
+        accent = profile.accent or form
+    }
+end
+
+function Vanity.handleMorph(form)
+    if not form or form == "" then return end
+    form = form:match("^%s*(.-)%s*$"):lower()
+    local c = Vanity.config.colors
+
+    Vanity.hasMetamorphosis = true
+    Vanity.currentForm = form
+
+    local profile = Vanity.getMorphProfile(form)
+    local descKey = profile.desc
+
+    -- 1. Description Handling
+    if Vanity.descriptions[descKey] then
+        if not Vanity.preMorphDescription or Vanity.isMorphKeyword(Vanity.preMorphDescription) then
+            if Vanity.currentDescription and Vanity.currentDescription ~= descKey and not Vanity.isMorphKeyword(Vanity.currentDescription) then
+                Vanity.preMorphDescription = Vanity.currentDescription
+                Vanity.preMorphMode = Vanity.config.mode
+            elseif Vanity.naturalDescription and Vanity.descriptions[Vanity.naturalDescription] then
+                Vanity.preMorphDescription = Vanity.naturalDescription
+                Vanity.preMorphMode = "standard"
+            else
+                local candidates = {"normal", "default", "natural", "mortal", "main", "standard"}
+                for _, cand in ipairs(candidates) do
+                    if Vanity.descriptions[cand] and descKey ~= cand then
+                        Vanity.preMorphDescription = cand
+                        Vanity.preMorphMode = "standard"
+                        break
+                    end
+                end
+            end
+        end
+        
+        Vanity.echo(string.format("%sMorphed into %s%s%s. Applying description [%s%s%s] '%s%s%s'...<reset>",
+            c.text, c.highlight, form:gsub("^%l", string.upper), c.text,
+            c.highlight, descKey, c.text,
+            c.highlight, Vanity.descriptions[descKey].name, c.text))
+        
+        Vanity.useDescription(descKey)
+    else
+        Vanity.echo(string.format("%sMorphed into %s%s%s. (No description found for keyword '%s')<reset>",
+            c.text, c.highlight, form:gsub("^%l", string.upper), c.text, descKey))
+    end
+
+    -- 2. Pose Handling
+    local poseKey = profile.pose
+    if Vanity.hasPoses and not Vanity.disablePoses and poseKey and Vanity.poses[poseKey] then
+        if not Vanity.preMorphPose then
+            Vanity.preMorphPose = {
+                type = Vanity.currentPose.type or "None",
+                text = Vanity.currentPose.text or "Not set"
+            }
+        end
+        Vanity.echo(string.format("%sApplying morph pose [%s%s%s]...<reset>", c.text, c.highlight, poseKey, c.text))
+        Vanity.usePose(poseKey, false)
+    end
+
+    -- 3. Vocal (Voice/Accent) Handling
+    local voiceKey = profile.voice
+    local accentKey = profile.accent
+    if voiceKey and Vanity.voices[voiceKey] then
+        if not Vanity.preMorphVoice and not Vanity.preMorphAccent then
+            Vanity.preMorphVoice = Vanity.currentVoice
+            Vanity.preMorphAccent = Vanity.currentAccent
+        end
+        Vanity.echo(string.format("%sApplying morph voice [%s%s%s]...<reset>", c.text, c.highlight, voiceKey, c.text))
+        Vanity.useVocal("voice", voiceKey)
+    elseif accentKey and Vanity.accents[accentKey] then
+        if not Vanity.preMorphVoice and not Vanity.preMorphAccent then
+            Vanity.preMorphVoice = Vanity.currentVoice
+            Vanity.preMorphAccent = Vanity.currentAccent
+        end
+        Vanity.echo(string.format("%sApplying morph accent [%s%s%s]...<reset>", c.text, c.highlight, accentKey, c.text))
+        Vanity.useVocal("accent", accentKey)
+    end
+    
+    Vanity.save()
+end
+
+function Vanity.handleUnmorph()
+    local c = Vanity.config.colors
+    local previousForm = Vanity.currentForm
+    Vanity.currentForm = "None"
+    
+    if previousForm and previousForm ~= "None" and previousForm ~= "Not set" then
+        Vanity.echo(string.format("%sReturned to natural form from %s%s%s.<reset>", c.text, c.highlight, previousForm:gsub("^%l", string.upper), c.text))
+    else
+        Vanity.echo(string.format("%sReturned to natural form.<reset>", c.text))
+    end
+    
+    local restoreKey = nil
+    if Vanity.preMorphDescription and Vanity.descriptions[Vanity.preMorphDescription] and not Vanity.isMorphKeyword(Vanity.preMorphDescription) then
+        restoreKey = Vanity.preMorphDescription
+    elseif Vanity.naturalDescription and Vanity.descriptions[Vanity.naturalDescription] then
+        restoreKey = Vanity.naturalDescription
+    else
+        local candidates = {"normal", "default", "natural", "mortal", "main", "standard"}
+        for _, cand in ipairs(candidates) do
+            if Vanity.descriptions[cand] then
+                restoreKey = cand
+                break
+            end
+        end
+        if not restoreKey then
+            local nonMorphs = {}
+            for k, _ in pairs(Vanity.descriptions) do
+                if not Vanity.isMorphKeyword(k) then
+                    table.insert(nonMorphs, k)
+                end
+            end
+            if #nonMorphs == 1 then
+                restoreKey = nonMorphs[1]
+            end
+        end
+    end
+
+    if restoreKey and Vanity.descriptions[restoreKey] then
+        Vanity.preMorphDescription = nil
+        Vanity.preMorphMode = nil
+        if not Vanity.naturalDescription then
+            Vanity.naturalDescription = restoreKey
+        end
+        Vanity.echo(string.format("%sRestoring natural description [%s%s%s] '%s%s%s'...<reset>",
+            c.text, c.highlight, restoreKey, c.text,
+            c.highlight, Vanity.descriptions[restoreKey].name, c.text))
+        Vanity.useDescription(restoreKey)
+    elseif Vanity.preMorphMode == "complex" and Vanity.config.mode == "complex" then
+        Vanity.preMorphDescription = nil
+        Vanity.preMorphMode = nil
+        Vanity.echo(string.format("%sRestoring complex description...<reset>", c.text))
+        Vanity.useComplexDescription()
+    else
+        Vanity.preMorphDescription = nil
+        Vanity.preMorphMode = nil
+        Vanity.echo(string.format("%sWARNING: No natural description found to restore. Set one with %svanity natural <keyword>%s.<reset>", c.warning, c.highlight, c.warning))
+    end
+
+    -- Restore Pose
+    if Vanity.hasPoses and not Vanity.disablePoses and Vanity.preMorphPose then
+        local p = Vanity.preMorphPose
+        Vanity.preMorphPose = nil
+        if p.type == "POSE" and p.text and p.text ~= "Not set" then
+            send("POSE " .. p.text)
+            Vanity.currentPose = { type = "POSE", text = p.text }
+            Vanity.echo(string.format("%sRestored natural pose: %s<reset>", c.text, p.text))
+        elseif p.type == "None" or p.text == "Not set" then
+            Vanity.clearPose()
+        end
+    end
+
+    -- Restore Vocal
+    if Vanity.preMorphVoice or Vanity.preMorphAccent then
+        local oldVoice = Vanity.preMorphVoice
+        local oldAccent = Vanity.preMorphAccent
+        Vanity.preMorphVoice = nil
+        Vanity.preMorphAccent = nil
+
+        if oldVoice and oldVoice ~= "None" and oldVoice ~= "" then
+            send("SET VOICE " .. oldVoice)
+            Vanity.currentVoice = oldVoice
+            Vanity.currentAccent = "None"
+            Vanity.echo(string.format("%sRestored natural voice: %s<reset>", c.text, oldVoice))
+        elseif oldAccent and oldAccent ~= "None" and oldAccent ~= "" then
+            send("SET ACCENT " .. oldAccent)
+            Vanity.currentAccent = oldAccent
+            Vanity.currentVoice = "None"
+            Vanity.echo(string.format("%sRestored natural accent: %s<reset>", c.text, oldAccent))
+        else
+            Vanity.clearVocal("voice")
+        end
+    end
+    
+    Vanity.save()
+end
+
+function Vanity.mapMorph(form, targetType, keyword)
+    form = form:match("^%s*(.-)%s*$"):lower()
+    local c = Vanity.config.colors
+    
+    if form == "natural" or form == "normal" or form == "default" or form == "mortal" then
+        local key = keyword or targetType or form
+        if key == form and Vanity.currentDescription and not Vanity.isMorphKeyword(Vanity.currentDescription) then
+            key = Vanity.currentDescription
+        end
+        Vanity.echo(string.format("%s'%s' is your natural mortal form, not an animal morph! Setting your natural description to [%s%s%s] instead.<reset>",
+            c.warning, form:gsub("^%l", string.upper), c.highlight, key, c.warning))
+        Vanity.setNaturalDescription(key)
+        return
+    end
+
+    if not keyword then
+        keyword = targetType
+        targetType = "desc"
+    end
+
+    targetType = targetType:lower()
+    keyword = keyword:lower():match("^%s*(.-)%s*$")
+
+    Vanity.morphs[form] = Vanity.morphs[form] or {}
+    if type(Vanity.morphs[form]) == "string" then
+        Vanity.morphs[form] = { desc = Vanity.morphs[form] }
+    end
+
+    Vanity.morphs[form][targetType] = keyword
+    Vanity.save()
+
+    local nameInfo = (targetType == "desc" and Vanity.descriptions[keyword]) and string.format(" ('%s')", Vanity.descriptions[keyword].name) or ""
+    Vanity.echo(string.format("%sMapped %s%s%s %s -> [%s%s%s]%s.<reset>",
+        c.highlight, form:gsub("^%l", string.upper), c.text, targetType:upper(), c.highlight, keyword, c.text, nameInfo))
+end
+
+function Vanity.unmapMorph(form)
+    form = form:match("^%s*(.-)%s*$"):lower()
+    local c = Vanity.config.colors
+    
+    if Vanity.morphs[form] then
+        Vanity.morphs[form] = nil
+        Vanity.save()
+        Vanity.echo(string.format("%sRemoved custom mapping for form '%s%s%s'. It will now default to keyword '%s'.<reset>", c.text, c.highlight, form:gsub("^%l", string.upper), c.text, form))
+    else
+        Vanity.echo(string.format("%sNo custom mapping found for form '%s'.<reset>", c.error, form))
+    end
+end
+
+function Vanity.listMorphs()
+    local c = Vanity.config.colors
+    cecho(string.format("\n%s=======================================================================<reset>", c.border))
+    cecho(string.format("\n%s                       M O R P H   M A P P I N G S                     <reset>", c.border))
+    cecho(string.format("\n%s=======================================================================<reset>\n", c.border))
+
+    local count = 0
+    for form, descKey in pairs(Vanity.morphs) do
+        local key = (type(descKey) == "table" and descKey.desc) or descKey
+        local exists = (key and Vanity.descriptions[key]) and string.format("%s(%s)<reset>", c.highlight, Vanity.descriptions[key].name) or string.format("%s(Keyword not found)<reset>", c.error)
+        cecho(string.format("  %s%-15s<reset> -> %s%-15s<reset> %s\n", c.highlight, form:gsub("^%l", string.upper), c.text, tostring(key), exists))
+        count = count + 1
+    end
+
+    if count == 0 then
+        cecho(string.format("\n  %sNo custom morph mappings configured.<reset>\n", c.text))
+        cecho(string.format("  %s(By default, morphing checks for a description keyword matching the form name, e.g. 'squirrel'.)<reset>\n", c.text))
+        cecho(string.format("  %sTo map a custom keyword: %svanity morph map <form> <keyword><reset>\n", c.text, c.highlight))
+    end
+    cecho(string.format("\n%s=======================================================================<reset>\n", c.border))
+end
+
+function Vanity.onSkillGroups()
+    if not gmcp or not gmcp.Char or not gmcp.Char.Skills or not gmcp.Char.Skills.Groups then return end
+    for _, group in ipairs(gmcp.Char.Skills.Groups) do
+        if group.name and group.name:lower() == "metamorphosis" then
+            if not Vanity.hasMetamorphosis then
+                Vanity.hasMetamorphosis = true
+                Vanity.save()
+                if Vanity.config.debug then Vanity.echo("Metamorphosis skill detected via GMCP.") end
+            end
+            break
+        end
+    end
+end
+
+function Vanity.onStatus()
+    if not gmcp or not gmcp.Char or not gmcp.Char.Status then return end
+    
+    if gmcp.Char.Status.level then
+        local lvl = tonumber(gmcp.Char.Status.level)
+        if lvl then
+            Vanity.level = lvl
+            local canPose = (lvl >= 50)
+            if Vanity.hasPoses ~= canPose then
+                Vanity.hasPoses = canPose
+                Vanity.save()
+                if Vanity.config.debug then
+                    Vanity.echo(string.format("Character level %d detected. Poses %s.", lvl, canPose and "enabled" or "disabled"))
+                end
+            end
+        end
+    end
+
+    local cls = gmcp.Char.Status.class
+    if cls and (cls:lower() == "sentinel" or cls:lower() == "druid") then
+        if not Vanity.hasMetamorphosis then
+            Vanity.hasMetamorphosis = true
+            Vanity.save()
+            if Vanity.config.debug then Vanity.echo("Metamorphosis class detected via GMCP: " .. cls) end
+        end
+    end
+end
+
+-- =========================================================================
 -- UI: Dashboard & Help Interface
 -- =========================================================================
 -- =========================================================================
 -- UI: Dashboard & Help Interface
 -- =========================================================================
 function Vanity.showDashboard()
+    if not Vanity.hasPoses or Vanity.disablePoses then
+        Vanity.drawDashboard()
+        return
+    end
+
     if Vanity.syncPosePosTrig then killTrigger(Vanity.syncPosePosTrig) end
     if Vanity.syncPoseNegTrig then killTrigger(Vanity.syncPoseNegTrig) end
     
@@ -1058,31 +1535,54 @@ function Vanity.drawDashboard()
     local aCount = 0; for _ in pairs(Vanity.accents) do aCount = aCount + 1 end
 
     cechoLink(string.format("%s[Saved Descriptions: %d]<reset> ", c.highlight, dCount), [[Vanity.listDescriptions()]], "View saved descriptions", true)
-    cechoLink(string.format("%s[Saved Poses: %d]<reset> ", c.highlight, pCount), [[clearCmdLine(); appendCmdLine("vanity pose ")]], "Prep pose command", true)
-    cechoLink(string.format("%s[Saved Voices: %d]<reset> ", c.highlight, vCount), [[clearCmdLine(); appendCmdLine("vanity voice ")]], "Prep voice command", true)
-    cechoLink(string.format("%s[Saved Accents: %d]<reset>\n", c.highlight, aCount), [[clearCmdLine(); appendCmdLine("vanity accent ")]], "Prep accent command", true)
+    if Vanity.hasPoses and not Vanity.disablePoses then
+        cechoLink(string.format("%s[Saved Poses: %d]<reset> ", c.highlight, pCount), [[clearCmdLine(); appendCmdLine("vanity pose ")]], "Prep pose command", true)
+    end
+    cechoLink(string.format("%s[Saved Voices: %d]<reset> ", c.highlight, vCount), [[Vanity.listVocals("voice")]], "View saved voices", true)
+    cechoLink(string.format("%s[Saved Accents: %d]<reset>", c.highlight, aCount), [[Vanity.listVocals("accent")]], "View saved accents", true)
+    if Vanity.hasMetamorphosis then
+        local mCount = 0; for _ in pairs(Vanity.morphs) do mCount = mCount + 1 end
+        cecho(" ")
+        cechoLink(string.format("%s[Morph Maps: %d]<reset>", c.highlight, mCount), [[Vanity.listMorphs()]], "View morph mappings", true)
+    end
+    cecho("\n")
 
     -- === 1. Active Roleplay Indicators (Inline) ===
-    cecho(string.format("\n%sCurrent Roleplay:<reset>\n", c.prefix))
+    cecho(string.format("\n%sCurrent Status:<reset>\n", c.prefix))
+    
+    -- Form (Metamorphosis)
+    if Vanity.hasMetamorphosis or (Vanity.currentForm and Vanity.currentForm ~= "None" and Vanity.currentForm ~= "Not set") then
+        local isMorphed = (Vanity.currentForm and Vanity.currentForm ~= "None" and Vanity.currentForm ~= "Not set")
+        local formDisplay = isMorphed and Vanity.currentForm:gsub("^%l", string.upper) or "Natural"
+        cecho(string.format("  %sForm:<reset>   %s%s<reset>", c.prefix, c.highlight, formDisplay))
+        if isMorphed then
+            cecho(" ")
+            cechoLink(string.format("%s[Unmorph]<reset>", c.warning), [[send("unmorph")]], "Click to unmorph", true)
+        end
+        cecho("\n")
+    end
     
     -- Pose
-    cecho(string.format("  %sPose:<reset>   ", c.prefix))
-    if Vanity.currentPose.type == "None" then
-        cecho(string.format("%sNone<reset>   ", c.text))
-    else
-        cecho(string.format("%s[%s]%s %s", c.highlight, Vanity.currentPose.type, c.text, Vanity.currentPose.text))
-        local isSaved = false
-        for _, v in pairs(Vanity.poses) do if v == Vanity.currentPose.text then isSaved = true break end end
-        if not isSaved then
-            local safeText = Vanity.currentPose.text:gsub('"', '\\"')
-            cecho(" ")
-            cechoLink(string.format("%s[Save?]<reset>", c.warning), string.format([[clearCmdLine() appendCmdLine("vanity pose add keyword %s")]], safeText), "Save this pose", true)
+    if Vanity.hasPoses and not Vanity.disablePoses then
+        cecho(string.format("  %sPose:<reset>   ", c.prefix))
+        if Vanity.currentPose.type == "None" then
+            cecho(string.format("%sNone<reset>   ", c.text))
+        else
+            cecho(string.format("%s[%s]%s %s", c.highlight, Vanity.currentPose.type, c.text, Vanity.currentPose.text))
+            local isSaved = false
+            for _, v in pairs(Vanity.poses) do if v == Vanity.currentPose.text then isSaved = true break end end
+            if not isSaved then
+                local safeText = Vanity.currentPose.text:gsub('"', '\\"')
+                cecho(" ")
+                cechoLink(string.format("%s[Save?]<reset>", c.warning), string.format([[clearCmdLine() appendCmdLine("vanity pose add keyword %s")]], safeText), "Save this pose", true)
+            end
+            cecho("   ")
         end
-        cecho("   ")
     end
     
     -- Vocal (Voice or Accent)
-    cecho(string.format("%sVocal:<reset>  ", c.prefix))
+    local vocalIndent = (Vanity.hasPoses and not Vanity.disablePoses) and "" or "  "
+    cecho(string.format("%s%sVocal:<reset>  ", vocalIndent, c.prefix))
     if (Vanity.currentVoice == "None" or Vanity.currentVoice == "") and (Vanity.currentAccent == "None" or Vanity.currentAccent == "") then
         cecho(string.format("%sNone<reset>\n", c.text))
     elseif Vanity.currentVoice ~= "None" and Vanity.currentVoice ~= "" then
@@ -1134,7 +1634,33 @@ function Vanity.drawDashboard()
             end
         end
     else
-        cecho(string.format("  %sYou are in Simple mode. Type %svanity list%s to see your saved descriptions.<reset>\n", c.text, c.highlight, c.text))
+        local activeDescText = "None active"
+        if Vanity.currentDescription and Vanity.descriptions[Vanity.currentDescription] then
+            local data = Vanity.descriptions[Vanity.currentDescription]
+            activeDescText = string.format("[%s%s%s] '%s'", c.highlight, Vanity.currentDescription, c.text, data.name)
+        elseif Vanity.currentDescription then
+            activeDescText = string.format("[%s%s%s]", c.highlight, Vanity.currentDescription, c.text)
+        end
+        local naturalText = "None set"
+        if Vanity.naturalDescription and Vanity.descriptions[Vanity.naturalDescription] then
+            naturalText = string.format("[%s%s%s] '%s'", c.highlight, Vanity.naturalDescription, c.text, Vanity.descriptions[Vanity.naturalDescription].name)
+        elseif Vanity.descriptions["natural"] then
+            Vanity.naturalDescription = "natural"
+            Vanity.save()
+            naturalText = string.format("[%s%s%s] '%s'", c.highlight, "natural", c.text, Vanity.descriptions["natural"].name)
+        elseif Vanity.descriptions["normal"] then
+            Vanity.naturalDescription = "normal"
+            Vanity.save()
+            naturalText = string.format("[%s%s%s] '%s'", c.highlight, "normal", c.text, Vanity.descriptions["normal"].name)
+        end
+        cecho(string.format("  %sNatural:%s %s", c.prefix, c.text, naturalText))
+        if naturalText == "None set" and Vanity.currentDescription and Vanity.descriptions[Vanity.currentDescription] and not Vanity.isMorphKeyword(Vanity.currentDescription) then
+            cecho(" ")
+            cechoLink(string.format("%s[Set to Active]<reset>", c.warning), string.format([[Vanity.setNaturalDescription("%s")]], Vanity.currentDescription), "Set natural description to active description", true)
+        end
+        cecho("\n")
+        cecho(string.format("  %sActive:%s %s\n", c.prefix, c.text, activeDescText))
+        cecho(string.format("  %sType %svanity list%s to see all saved descriptions.<reset>\n", c.text, c.highlight, c.text))
     end
 
     -- Add-On String (Inline)
@@ -1147,12 +1673,21 @@ function Vanity.drawDashboard()
     end
 
     -- === 4. Detail Descriptions (Elements) ===
-    cecho(string.format("\n%sDescriptive Details:<reset>\n", c.prefix))
     local elems = {"HEIGHT", "BUILD", "COMPLEXION", "EYES", "HAIR"}
+    local setElems = {}
     for _, k in ipairs(elems) do
-        local val = Vanity.elements[k] or "Not set"
-        local niceName = k:lower():gsub("^%l", string.upper)
-        cecho(string.format("%s%-15s<reset> : %s%s<reset>\n", c.highlight, niceName, c.text, val))
+        local val = Vanity.elements[k]
+        if val and val ~= "" and val ~= "Not set" then
+            local niceName = k:lower():gsub("^%l", string.upper)
+            table.insert(setElems, string.format("%s%s<reset>", c.highlight, niceName))
+        end
+    end
+
+    cecho(string.format("\n%sDescriptive Details Set:<reset> ", c.prefix))
+    if #setElems > 0 then
+        cecho(table.concat(setElems, c.text .. ", ") .. "\n")
+    else
+        cecho(string.format("%sNone<reset>\n", c.text))
     end
     
     -- === 5. Footer ===
@@ -1176,8 +1711,9 @@ function Vanity.showHelp()
     cecho(string.format("\n  %svanity list<reset>                              - Displays a table of all descriptions.", c.highlight))
     cecho(string.format("\n  %svanity edit <keyword><reset>                    - Loads description into input to edit.", c.highlight))
     cecho(string.format("\n  %svanity delete <keyword> CONFIRM<reset>          - Safely removes a description.", c.highlight))
+    cecho(string.format("\n  %svanity natural <keyword><reset>                 - Sets your default mortal/natural description.", c.highlight))
     
-    cecho(string.format("\n\n%sPoses:<reset>", c.prefix))
+    cecho(string.format("\n\n%sPoses (Unlocked at Level 50):<reset>", c.prefix))
     cecho(string.format("\n  %svanity pose add <keyword> <text><reset>         - Saves a new pose.", c.highlight))
     cecho(string.format("\n  %svanity pose update <keyword> <text><reset>      - Updates an existing pose.", c.highlight))
     cecho(string.format("\n  %svanity pose use <keyword><reset>                - Sets a saved pose permanently.", c.highlight))
@@ -1186,11 +1722,13 @@ function Vanity.showHelp()
     cecho(string.format("\n  %svanity pose delete <keyword><reset>             - Deletes a saved pose.", c.highlight))
 
     cecho(string.format("\n\n%sVoices and Accents:<reset>", c.prefix))
+    cecho(string.format("\n  %svanity voice/accent list<reset>                 - Lists saved voices or accents.", c.highlight))
     cecho(string.format("\n  %svanity voice/accent add <keyword> <text><reset> - Saves a new voice or accent.", c.highlight))
     cecho(string.format("\n  %svanity voice/accent update <key> <text><reset>  - Updates a saved voice or accent.", c.highlight))
     cecho(string.format("\n  %svanity voice/accent use <keyword><reset>        - Sets your voice or accent.", c.highlight))
     cecho(string.format("\n  %svanity voice/accent clear<reset>                - Clears your active voice or accent.", c.highlight))
     cecho(string.format("\n  %svanity voice/accent delete <keyword><reset>     - Deletes a saved voice or accent.", c.highlight))
+    cecho(string.format("\n  %s(Note: Replace 'voice/accent' with either 'voice' or 'accent')<reset>", c.warning))
 
     cecho(string.format("\n\n%sAdd-on Strings:<reset>", c.prefix))
     cecho(string.format("\n  %svanity addon set <text><reset>                  - Sets and enables your add-on string.", c.highlight))
@@ -1212,6 +1750,15 @@ function Vanity.showHelp()
     cecho(string.format("\n  %svanity phrase unbind <num><reset>               - Unbinds a position.", c.highlight))
     cecho(string.format("\n  %svanity phrase move <num1> <num2><reset>         - Moves/swaps phrases between positions.", c.highlight))
     cecho(string.format("\n  %svanity apply<reset>                             - Applies your complex description.", c.highlight))
+    
+    cecho(string.format("\n\n%sMetamorphosis & Forms:<reset>", c.prefix))
+    cecho(string.format("\n  %svanity morph <form><reset>                      - Sets form and applies its roleplay bundle.", c.highlight))
+    cecho(string.format("\n  %svanity morph map <form> <keyword><reset>        - Maps form description keyword.", c.highlight))
+    cecho(string.format("\n  %svanity morph map <form> <type> <key><reset>     - Maps desc, pose, voice, or accent.", c.highlight))
+    cecho(string.format("\n  %svanity morph unmap <form> [type]<reset>         - Clears mapping for a form.", c.highlight))
+    cecho(string.format("\n  %svanity morph list<reset>                        - Lists all custom morph mappings.", c.highlight))
+    cecho(string.format("\n  %svanity form<reset>                              - Shows current animal form.", c.highlight))
+    cecho(string.format("\n  %svanity unmorph<reset>                           - Clears form and restores natural description.", c.highlight))
 
     cecho(string.format("\n\n%sUtility:<reset>", c.prefix))
     cecho(string.format("\n  %svanity debug<reset>                             - Toggles hiding of desc. update spam.", c.highlight))
@@ -1235,7 +1782,66 @@ function Vanity.handleCommand(args)
         Vanity.config.debug = not Vanity.config.debug
         local state = Vanity.config.debug and "<green>ON<reset>" or "<red>OFF<reset>"
         Vanity.echo("Debug mode is now " .. state)
+    elseif cmd == "unmorph" then
+        Vanity.handleUnmorph()
+    elseif cmd == "natural" then
+        if Vanity.naturalDescription and Vanity.descriptions[Vanity.naturalDescription] then
+            Vanity.echo(string.format("Default natural description: [%s%s%s] '%s'", Vanity.config.colors.highlight, Vanity.naturalDescription, Vanity.config.colors.text, Vanity.descriptions[Vanity.naturalDescription].name))
+        elseif Vanity.currentDescription and Vanity.descriptions[Vanity.currentDescription] and not Vanity.isMorphKeyword(Vanity.currentDescription) then
+            Vanity.setNaturalDescription(Vanity.currentDescription)
+        else
+            Vanity.echo("No natural description set. Use: vanity natural <keyword>")
+        end
+    elseif cmd == "form" then
+        local isMorphed = (Vanity.currentForm and Vanity.currentForm ~= "None" and Vanity.currentForm ~= "Not set")
+        local formDisplay = isMorphed and Vanity.currentForm:gsub("^%l", string.upper) or "Natural"
+        Vanity.echo(string.format("Current form: %s%s<reset>", Vanity.config.colors.highlight, formDisplay))
+    elseif cmd == "morph" or cmd == "morph list" then
+        Vanity.listMorphs()
     else
+        local firstToken = args:match("^(%S+)")
+        local firstLower = firstToken and firstToken:lower() or ""
+
+        -- Friendly intercept for users copying help text literally
+        if firstLower == "voice/accent" then
+            local rest = args:match("^%S+%s*(.*)$") or ""
+            Vanity.echo(string.format("%sPlease choose either %svoice%s or %saccent%s (e.g. %svanity voice %s%s).<reset>",
+                Vanity.config.colors.warning,
+                Vanity.config.colors.highlight, Vanity.config.colors.warning,
+                Vanity.config.colors.highlight, Vanity.config.colors.warning,
+                Vanity.config.colors.highlight, rest, Vanity.config.colors.warning))
+            return
+        elseif firstLower == "voice" or firstLower == "accent" then
+            local vType = firstLower
+            local vAction, vRest = string.match(args, "^%S+%s+(%S+)%s*(.*)$")
+            vAction = vAction and vAction:lower() or ""
+
+            if vAction == "add" then
+                local k, t = string.match(vRest, "^([%w%-_]+)%s+(.+)$")
+                if k and t then Vanity.addVocal(vType, k, t)
+                else Vanity.echo(string.format("%sUsage: vanity %s add <keyword> <text><reset>", Vanity.config.colors.error, vType)) end
+            elseif vAction == "update" then
+                local k, t = string.match(vRest, "^([%w%-_]+)%s+(.+)$")
+                if k and t then Vanity.updateVocal(vType, k, t)
+                else Vanity.echo(string.format("%sUsage: vanity %s update <keyword> <text><reset>", Vanity.config.colors.error, vType)) end
+            elseif vAction == "use" then
+                local k = string.match(vRest, "^([%w%-_]+)$")
+                if k then Vanity.useVocal(vType, k)
+                else Vanity.echo(string.format("%sUsage: vanity %s use <keyword><reset>", Vanity.config.colors.error, vType)) end
+            elseif vAction == "delete" or vAction == "del" then
+                local k = string.match(vRest, "^([%w%-_]+)$")
+                if k then Vanity.deleteVocal(vType, k)
+                else Vanity.echo(string.format("%sUsage: vanity %s delete <keyword><reset>", Vanity.config.colors.error, vType)) end
+            elseif vAction == "clear" then
+                Vanity.clearVocal(vType)
+            elseif vAction == "list" or vAction == "" then
+                Vanity.listVocals(vType)
+            else
+                Vanity.echo(string.format("%sUnknown %s action '%s'. Use add, update, use, clear, delete, or list.<reset>", Vanity.config.colors.error, vType, vAction))
+            end
+            return
+        end
+
         -- Poses
         local poseAddKey, poseAddText = string.match(args, "^[Pp][Oo][Ss][Ee]%s+[Aa][Dd][Dd]%s+(%w+)%s+(.+)$")
         local poseUpdKey, poseUpdText = string.match(args, "^[Pp][Oo][Ss][Ee]%s+[Uu][Pp][Dd][Aa][Tt][Ee]%s+(%w+)%s+(.+)$")
@@ -1244,13 +1850,6 @@ function Vanity.handleCommand(args)
         local poseClear = string.match(args, "^[Pp][Oo][Ss][Ee]%s+[Cc][Ll][Ee][Aa][Rr]$")
         local poseDelKey = string.match(args, "^[Pp][Oo][Ss][Ee]%s+[Dd][Ee][Ll][Ee][Tt][Ee]%s+(%w+)$")
         
-        -- Voices and Accents
-        local vocalAddType, vocalAddKey, vocalAddText = string.match(args, "^([Vv][Oo][Ii][Cc][Ee]|[Aa][Cc][Cc][Ee][Nn][Tt])%s+[Aa][Dd][Dd]%s+(%w+)%s+(.+)$")
-        local vocalUpdType, vocalUpdKey, vocalUpdText = string.match(args, "^([Vv][Oo][Ii][Cc][Ee]|[Aa][Cc][Cc][Ee][Nn][Tt])%s+[Uu][Pp][Dd][Aa][Tt][Ee]%s+(%w+)%s+(.+)$")
-        local vocalUseType, vocalUseKey = string.match(args, "^([Vv][Oo][Ii][Cc][Ee]|[Aa][Cc][Cc][Ee][Nn][Tt])%s+[Uu][Ss][Ee]%s+(%w+)$")
-        local vocalClearType = string.match(args, "^([Vv][Oo][Ii][Cc][Ee]|[Aa][Cc][Cc][Ee][Nn][Tt])%s+[Cc][Ll][Ee][Aa][Rr]$")
-        local vocalDelType, vocalDelKey = string.match(args, "^([Vv][Oo][Ii][Cc][Ee]|[Aa][Cc][Cc][Ee][Nn][Tt])%s+[Dd][Ee][Ll][Ee][Tt][Ee]%s+(%w+)$")
-
         -- Add-ons
         local addonSet = string.match(args, "^[Aa][Dd][Dd][Oo][Nn]%s+[Ss][Ee][Tt]%s+(.+)$")
         local addonToggle = string.match(args, "^[Aa][Dd][Dd][Oo][Nn]%s+[Tt][Oo][Gg][Gg][Ll][Ee]%s*$")
@@ -1269,6 +1868,7 @@ function Vanity.handleCommand(args)
         local showKey = string.match(args, "^[Ss][Hh][Oo][Ww]%s+(%w+)$")
         local delKey, delConfirm = string.match(args, "^[Dd][Ee][Ll][Ee][Tt][Ee]%s+(%w+)%s*(.*)$")
         local editKey = string.match(args, "^[Ee][Dd][Ii][Tt]%s+(%w+)$")
+        local naturalKey = string.match(args, "^[Nn][Aa][Tt][Uu][Rr][Aa][Ll]%s+(?:[Ss][Ee][Tt]%s+)?([%w%-_]+)$")
         
         -- Complex Mode (Phrases & Subjects/Variants)
         local modeSet = string.match(args, "^[Mm][Oo][Dd][Ee]%s+(%w+)$")
@@ -1282,20 +1882,37 @@ function Vanity.handleCommand(args)
             phraseSwapA, phraseSwapB = string.match(args, "^[Pp][Hh][Rr][Aa][Ss][Ee]%s+[Ss][Ww][Aa][Pp]%s+(%d+)%s+(%d+)$")
         end
         local applyComplex = string.match(args, "^[Aa][Pp][Pp][Ll][Yy]$")
+        
+        -- Morphs
+        local morphMapTargetType, morphMapTargetForm, morphMapTargetKey = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Mm][Aa][Pp]%s+([%w%-_]+)%s+(%a+)%s+([%w%-_]+)$")
+        local morphMapForm, morphMapKey = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Mm][Aa][Pp]%s+([%w%-_]+)%s+([%w%-_]+)$")
+        local morphUnmapForm, morphUnmapTarget = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Uu][Nn][Mm][Aa][Pp]%s+([%w%-_]+)%s*(%a*)$")
+        local morphList = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Ll][Ii][Ss][Tt]$")
+        local morphManualForm = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+([%w%-_]+)$")
+        local formManualForm = string.match(args, "^[Ff][Oo][Rr][Mm]%s+([%w%-_]+)$")
 
         -- Route execution
         if poseAddKey then Vanity.addPose(poseAddKey, poseAddText)
         elseif poseUpdKey then Vanity.updatePose(poseUpdKey, poseUpdText)
-        elseif poseUseKey then Vanity.usePose(poseUseKey, false)
-        elseif tposeUseKey then Vanity.usePose(tposeUseKey, true)
-        elseif poseClear then Vanity.clearPose()
+        elseif poseUseKey then
+            if not Vanity.hasPoses or Vanity.disablePoses then
+                Vanity.echo(string.format("%sPose system is unavailable until level 50.<reset>", Vanity.config.colors.error))
+            else
+                Vanity.usePose(poseUseKey, false)
+            end
+        elseif tposeUseKey then
+            if not Vanity.hasPoses or Vanity.disablePoses then
+                Vanity.echo(string.format("%sPose system is unavailable until level 50.<reset>", Vanity.config.colors.error))
+            else
+                Vanity.usePose(tposeUseKey, true)
+            end
+        elseif poseClear then
+            if not Vanity.hasPoses or Vanity.disablePoses then
+                Vanity.echo(string.format("%sPose system is unavailable until level 50.<reset>", Vanity.config.colors.error))
+            else
+                Vanity.clearPose()
+            end
         elseif poseDelKey then Vanity.deletePose(poseDelKey)
-        
-        elseif vocalAddType then Vanity.addVocal(vocalAddType, vocalAddKey, vocalAddText)
-        elseif vocalUpdType then Vanity.updateVocal(vocalUpdType, vocalUpdKey, vocalUpdText)
-        elseif vocalUseType then Vanity.useVocal(vocalUseType, vocalUseKey)
-        elseif vocalClearType then Vanity.clearVocal(vocalClearType)
-        elseif vocalDelType then Vanity.deleteVocal(vocalDelType, vocalDelKey)
         
         elseif addonSet then Vanity.setAddon(addonSet)
         elseif addonToggle then Vanity.toggleAddon()
@@ -1314,6 +1931,7 @@ function Vanity.handleCommand(args)
         elseif showKey then Vanity.showDescription(showKey)
         elseif editKey then Vanity.editDescription(editKey)
         elseif delKey then Vanity.deleteDescription(delKey, delConfirm)
+        elseif naturalKey then Vanity.setNaturalDescription(naturalKey)
             
         elseif modeSet then Vanity.setMode(modeSet)
         elseif phraseAddSubj then Vanity.addPhrase(phraseAddSubj, phraseAddVar, phraseAddText)
@@ -1323,6 +1941,18 @@ function Vanity.handleCommand(args)
         elseif phraseSwapA then Vanity.swapSlots(phraseSwapA, phraseSwapB)
         elseif phraseSetNum then Vanity.setSlot(phraseSetNum, phraseSetKey)
         elseif applyComplex then Vanity.useComplexDescription()
+        
+        elseif morphMapTargetType and morphMapTargetForm and morphMapTargetKey then
+            Vanity.mapMorph(morphMapTargetType, morphMapTargetForm, morphMapTargetKey)
+        elseif morphMapForm and morphMapKey then Vanity.mapMorph(morphMapForm, morphMapKey)
+        elseif morphUnmapForm then Vanity.unmapMorph(morphUnmapForm, morphUnmapTarget ~= "" and morphUnmapTarget or nil)
+        elseif morphList then Vanity.listMorphs()
+        elseif morphManualForm then
+            if morphManualForm == "clear" or morphManualForm == "none" then Vanity.handleUnmorph()
+            else Vanity.handleMorph(morphManualForm) end
+        elseif formManualForm then
+            if formManualForm == "clear" or formManualForm == "none" then Vanity.handleUnmorph()
+            else Vanity.handleMorph(formManualForm) end
         
         else
             Vanity.echo(string.format("%sUnknown command or invalid syntax. Type %svanity help%s for options.<reset>", Vanity.config.colors.error, Vanity.config.colors.highlight, Vanity.config.colors.error))
@@ -1339,6 +1969,15 @@ function Vanity.init()
     if Vanity.unposeAliasHandler then killAlias(Vanity.unposeAliasHandler) end
     if Vanity.vocalAliasHandler then killAlias(Vanity.vocalAliasHandler) end
     if Vanity.roomHandler then killAnonymousEventHandler(Vanity.roomHandler) end
+    if Vanity.morphAliasHandler then killAlias(Vanity.morphAliasHandler) end
+    if Vanity.unmorphAliasHandler then killAlias(Vanity.unmorphAliasHandler) end
+    if Vanity.morphTrig then killTrigger(Vanity.morphTrig) end
+    if Vanity.coronaTrig then killTrigger(Vanity.coronaTrig) end
+    if Vanity.coronaNextTrig then killTrigger(Vanity.coronaNextTrig) end
+    if Vanity.unmorphTrig then killTrigger(Vanity.unmorphTrig) end
+    if Vanity.unmorphFailTrig then killTrigger(Vanity.unmorphFailTrig) end
+    if Vanity.skillHandler then killAnonymousEventHandler(Vanity.skillHandler) end
+    if Vanity.statusHandler then killAnonymousEventHandler(Vanity.statusHandler) end
     
     Vanity.aliasHandler = tempAlias("^vanity(?: (.*))?$", [[
         local args = matches[2] or ""
@@ -1346,6 +1985,10 @@ function Vanity.init()
     ]])
     
     Vanity.poseAliasHandler = tempAlias("^(?i)(t?pose)\\s+(.+)$", [[
+        if not Vanity.hasPoses or Vanity.disablePoses then
+            Vanity.echo(string.format("%sPoses are unavailable until level 50.<reset>", Vanity.config.colors.error))
+            return
+        end
         local cmdType = matches[2]:upper()
         local text = matches[3]
         send(matches[1]) 
@@ -1354,9 +1997,28 @@ function Vanity.init()
     ]])
     
     Vanity.unposeAliasHandler = tempAlias("^(?i)unpose$", [[
+        if not Vanity.hasPoses or Vanity.disablePoses then
+            return
+        end
         send(matches[1])
         Vanity.currentPose = { type = "None", text = "Not set" }
         Vanity.save()
+    ]])
+    
+    Vanity.morphAliasHandler = tempAlias("^(?i)morph\\s+(.+)$", [[
+        local form = matches[2]:match("^%s*(.-)%s*$"):lower()
+        Vanity.pendingMorph = form
+        send(matches[1])
+        Vanity.hasMetamorphosis = true
+        tempTimer(2.5, function()
+            if Vanity.pendingMorph == form then
+                Vanity.pendingMorph = nil
+            end
+        end)
+    ]])
+    
+    Vanity.unmorphAliasHandler = tempAlias("^(?i)unmorph$", [[
+        send(matches[1])
     ]])
     
     Vanity.vocalAliasHandler = tempAlias("^(?i)set\\s+(voice|accent)\\s+(.+)$", [[
@@ -1414,9 +2076,78 @@ function Vanity.init()
         if Vanity.config.debug then Vanity.echo("Server " .. vType .. " change intercepted.") end
     ]])
     
+    Vanity.coronaTrig = tempRegexTrigger("(?i)^You are surrounded by a shining corona of blinding light as your soul is transformed by metamorphosis\\.?$", [[
+        Vanity.hasMetamorphosis = true
+        if Vanity.coronaNextTrig then killTrigger(Vanity.coronaNextTrig) end
+        
+        local timerId
+        Vanity.coronaNextTrig = tempRegexTrigger("^.+$", function()
+            local rawLine = line:lower()
+            local detectedForm = nil
+            
+            local searchForms = {}
+            for _, f in ipairs(Vanity.knownForms) do
+                table.insert(searchForms, f)
+            end
+            for f, _ in pairs(Vanity.morphs) do
+                if not table.contains(searchForms, f) then
+                    table.insert(searchForms, f)
+                end
+            end
+            table.sort(searchForms, function(a, b) return #a > #b end)
+            
+            for _, f in ipairs(searchForms) do
+                if rawLine:find("%f[%a]" .. f .. "%f[%A]") then
+                    detectedForm = f
+                    break
+                end
+            end
+            
+            if detectedForm then
+                if Vanity.coronaNextTrig then killTrigger(Vanity.coronaNextTrig); Vanity.coronaNextTrig = nil end
+                if timerId then killTimer(timerId); timerId = nil end
+                Vanity.pendingMorph = nil
+                Vanity.handleMorph(detectedForm)
+            end
+        end)
+        
+        timerId = tempTimer(1.5, function()
+            if Vanity.coronaNextTrig then
+                killTrigger(Vanity.coronaNextTrig)
+                Vanity.coronaNextTrig = nil
+            end
+            if Vanity.pendingMorph then
+                local fallbackForm = Vanity.pendingMorph
+                Vanity.pendingMorph = nil
+                Vanity.handleMorph(fallbackForm)
+            end
+        end)
+    ]])
+
+    Vanity.unmorphTrig = tempRegexTrigger("(?i)^Your soul quakes and shifts as the spirits depart, leaving you .+ once more\\.$", [[
+        Vanity.handleUnmorph()
+    ]])
+
+    Vanity.unmorphFailTrig = tempRegexTrigger("(?i)^You are (?:already in your natural form|not currently morphed)\\.$", [[
+        Vanity.currentForm = "None"
+        Vanity.save()
+    ]])
+    
     Vanity.roomHandler = registerAnonymousEventHandler("gmcp.Room.Info", "Vanity.onRoomMove")
+    Vanity.skillHandler = registerAnonymousEventHandler("gmcp.Char.Skills.Groups", "Vanity.onSkillGroups")
+    Vanity.statusHandler = registerAnonymousEventHandler("gmcp.Char.Status", "Vanity.onStatus")
 
     Vanity.load()
+    
+    if gmcp and gmcp.Char then
+        if gmcp.Char.Status then
+            Vanity.onStatus()
+        end
+        if gmcp.Char.Skills and gmcp.Char.Skills.Groups then
+            Vanity.onSkillGroups()
+        end
+    end
+    
     Vanity.echo("Manager Initialized. Type " .. Vanity.config.colors.highlight .. "vanity<reset> to view your dashboard.")
 end
 
