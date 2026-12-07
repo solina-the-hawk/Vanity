@@ -1169,16 +1169,28 @@ function Vanity.getMorphProfile(form)
     form = form:lower():trim()
     local profile = Vanity.morphs[form]
     if not profile then
-        return { desc = form, pose = form, voice = form, accent = form }
+        local defaultVoice = Vanity.voices[form] and form or nil
+        local defaultAccent = (not defaultVoice and Vanity.accents[form]) and form or nil
+        return { desc = form, pose = form, voice = defaultVoice, accent = defaultAccent }
     end
     if type(profile) == "string" then
-        return { desc = profile, pose = form, voice = form, accent = form }
+        local defaultVoice = Vanity.voices[form] and form or nil
+        local defaultAccent = (not defaultVoice and Vanity.accents[form]) and form or nil
+        return { desc = profile, pose = form, voice = defaultVoice, accent = defaultAccent }
     end
+
+    local voiceKey = profile.voice
+    local accentKey = profile.accent
+    if not voiceKey and not accentKey then
+        voiceKey = Vanity.voices[form] and form or nil
+        accentKey = (not voiceKey and Vanity.accents[form]) and form or nil
+    end
+
     return {
         desc = profile.desc or form,
         pose = profile.pose or form,
-        voice = profile.voice or form,
-        accent = profile.accent or form
+        voice = voiceKey,
+        accent = accentKey
     }
 end
 
@@ -1227,7 +1239,7 @@ function Vanity.handleMorph(form)
 
     -- 2. Pose Handling
     local poseKey = profile.pose
-    if Vanity.hasPoses and not Vanity.disablePoses and poseKey and Vanity.poses[poseKey] then
+    if Vanity.hasPoses and not Vanity.disablePoses and poseKey and poseKey ~= "none" and Vanity.poses[poseKey] then
         if not Vanity.preMorphPose then
             Vanity.preMorphPose = {
                 type = Vanity.currentPose.type or "None",
@@ -1255,6 +1267,10 @@ function Vanity.handleMorph(form)
         end
         Vanity.echo(string.format("%sApplying morph accent [%s%s%s]...<reset>", c.text, c.highlight, accentKey, c.text))
         Vanity.useVocal("accent", accentKey)
+    elseif profile.voice and profile.voice ~= "none" then
+        Vanity.echo(string.format("%s(Note: Mapped voice keyword '%s' not found in saved voices)<reset>", c.warning, profile.voice))
+    elseif profile.accent and profile.accent ~= "none" then
+        Vanity.echo(string.format("%s(Note: Mapped accent keyword '%s' not found in saved accents)<reset>", c.warning, profile.accent))
     end
     
     Vanity.save()
@@ -1322,9 +1338,9 @@ function Vanity.handleUnmorph()
     if Vanity.hasPoses and not Vanity.disablePoses and Vanity.preMorphPose then
         local p = Vanity.preMorphPose
         Vanity.preMorphPose = nil
-        if p.type == "POSE" and p.text and p.text ~= "Not set" then
-            send("POSE " .. p.text)
-            Vanity.currentPose = { type = "POSE", text = p.text }
+        if (p.type == "POSE" or p.type == "TPOSE") and p.text and p.text ~= "Not set" then
+            send(p.type .. " " .. p.text)
+            Vanity.currentPose = { type = p.type, text = p.text }
             Vanity.echo(string.format("%sRestored natural pose: %s<reset>", c.text, p.text))
         elseif p.type == "None" or p.text == "Not set" then
             Vanity.clearPose()
@@ -1377,54 +1393,143 @@ function Vanity.mapMorph(form, targetType, keyword)
     end
 
     targetType = targetType:lower()
+    if targetType == "description" then targetType = "desc" end
     keyword = keyword:lower():match("^%s*(.-)%s*$")
+
+    local validTypes = { desc = true, pose = true, voice = true, accent = true }
+    if not validTypes[targetType] then
+        Vanity.echo(string.format("%sInvalid target type '%s'. Use 'desc', 'pose', 'voice', or 'accent'.<reset>", c.error, targetType))
+        return
+    end
 
     Vanity.morphs[form] = Vanity.morphs[form] or {}
     if type(Vanity.morphs[form]) == "string" then
         Vanity.morphs[form] = { desc = Vanity.morphs[form] }
     end
 
+    if keyword == "clear" then
+        Vanity.morphs[form][targetType] = nil
+        Vanity.save()
+        Vanity.echo(string.format("%sCleared %s mapping for %s%s%s.<reset>", c.text, targetType:upper(), c.highlight, form:gsub("^%l", string.upper), c.text))
+        return
+    end
+
+    -- In Achaea, voices and accents are mutually exclusive; mapping one clears the other
+    if targetType == "voice" then
+        Vanity.morphs[form].accent = nil
+    elseif targetType == "accent" then
+        Vanity.morphs[form].voice = nil
+    end
+
     Vanity.morphs[form][targetType] = keyword
     Vanity.save()
 
-    local nameInfo = (targetType == "desc" and Vanity.descriptions[keyword]) and string.format(" ('%s')", Vanity.descriptions[keyword].name) or ""
+    local nameInfo = ""
+    if targetType == "desc" then
+        nameInfo = Vanity.descriptions[keyword] and string.format(" ('%s')", Vanity.descriptions[keyword].name) or string.format(" %s(Warning: description keyword '%s' not found yet)<reset>", c.warning, keyword)
+    elseif targetType == "pose" then
+        nameInfo = Vanity.poses[keyword] and string.format(" (\"%s\")", Vanity.poses[keyword]) or string.format(" %s(Warning: pose keyword '%s' not found yet)<reset>", c.warning, keyword)
+    elseif targetType == "voice" then
+        nameInfo = Vanity.voices[keyword] and string.format(" (\"%s\")", Vanity.voices[keyword]) or string.format(" %s(Warning: voice keyword '%s' not found yet)<reset>", c.warning, keyword)
+    elseif targetType == "accent" then
+        nameInfo = Vanity.accents[keyword] and string.format(" (\"%s\")", Vanity.accents[keyword]) or string.format(" %s(Warning: accent keyword '%s' not found yet)<reset>", c.warning, keyword)
+    end
+
     Vanity.echo(string.format("%sMapped %s%s%s %s -> [%s%s%s]%s.<reset>",
         c.highlight, form:gsub("^%l", string.upper), c.text, targetType:upper(), c.highlight, keyword, c.text, nameInfo))
 end
 
-function Vanity.unmapMorph(form)
+function Vanity.unmapMorph(form, targetType)
     form = form:match("^%s*(.-)%s*$"):lower()
+    targetType = targetType and targetType:lower():match("^%s*(.-)%s*$") or "all"
+    if targetType == "" then targetType = "all" end
+    if targetType == "description" then targetType = "desc" end
     local c = Vanity.config.colors
     
-    if Vanity.morphs[form] then
+    if not Vanity.morphs[form] then
+        Vanity.echo(string.format("%sNo custom mapping found for form '%s'.<reset>", c.error, form))
+        return
+    end
+
+    if targetType == "all" then
         Vanity.morphs[form] = nil
         Vanity.save()
         Vanity.echo(string.format("%sRemoved custom mapping for form '%s%s%s'. It will now default to keyword '%s'.<reset>", c.text, c.highlight, form:gsub("^%l", string.upper), c.text, form))
+    elseif targetType == "vocal" then
+        if type(Vanity.morphs[form]) == "table" then
+            Vanity.morphs[form].voice = nil
+            Vanity.morphs[form].accent = nil
+            Vanity.save()
+            Vanity.echo(string.format("%sCleared vocal (voice/accent) mapping for form '%s%s%s'.<reset>", c.text, c.highlight, form:gsub("^%l", string.upper), c.text))
+        end
+    elseif type(Vanity.morphs[form]) == "table" and Vanity.morphs[form][targetType] then
+        Vanity.morphs[form][targetType] = nil
+        Vanity.save()
+        Vanity.echo(string.format("%sRemoved %s mapping for form '%s%s%s'.<reset>", c.text, targetType:upper(), c.highlight, form:gsub("^%l", string.upper), c.text))
     else
-        Vanity.echo(string.format("%sNo custom mapping found for form '%s'.<reset>", c.error, form))
+        Vanity.echo(string.format("%sNo %s mapping found for form '%s'.<reset>", c.error, targetType, form))
     end
 end
 
 function Vanity.listMorphs()
     local c = Vanity.config.colors
-    cecho(string.format("\n%s=======================================================================<reset>", c.border))
-    cecho(string.format("\n%s                       M O R P H   M A P P I N G S                     <reset>", c.border))
-    cecho(string.format("\n%s=======================================================================<reset>\n", c.border))
+    cecho(string.format("\n%s================================================================================<reset>", c.border))
+    cecho(string.format("\n%s                      M E T A M O R P H O S I S   F O R M S                     <reset>", c.border))
+    cecho(string.format("\n%s================================================================================<reset>\n", c.border))
 
-    local count = 0
-    for form, descKey in pairs(Vanity.morphs) do
-        local key = (type(descKey) == "table" and descKey.desc) or descKey
-        local exists = (key and Vanity.descriptions[key]) and string.format("%s(%s)<reset>", c.highlight, Vanity.descriptions[key].name) or string.format("%s(Keyword not found)<reset>", c.error)
-        cecho(string.format("  %s%-15s<reset> -> %s%-15s<reset> %s\n", c.highlight, form:gsub("^%l", string.upper), c.text, tostring(key), exists))
-        count = count + 1
+    local formsList = {}
+    local seen = {}
+    for _, f in ipairs(Vanity.knownForms) do
+        table.insert(formsList, f)
+        seen[f] = true
+    end
+    for f, _ in pairs(Vanity.morphs) do
+        if not seen[f] then table.insert(formsList, f) end
+    end
+    table.sort(formsList)
+
+    cecho(string.format("  %s%-12s %-20s %-20s %-20s<reset>\n", c.prefix, "FORM", "DESCRIPTION", "POSE", "VOCAL"))
+    cecho(string.format("  %s------------------------------------------------------------------------------<reset>\n", c.border))
+
+    for _, form in ipairs(formsList) do
+        local prof = Vanity.getMorphProfile(form)
+        local rawDesc = (type(Vanity.morphs[form]) == "table" and Vanity.morphs[form].desc) or (type(Vanity.morphs[form]) == "string" and Vanity.morphs[form])
+        local descStatus = string.format("%s-%s", c.border, c.text)
+        if Vanity.descriptions[prof.desc] then
+            descStatus = string.format("%s[%s]<reset>", c.highlight, prof.desc)
+        elseif rawDesc then
+            descStatus = string.format("%s[%s?]<reset>", c.warning, rawDesc)
+        end
+
+        local rawPose = (type(Vanity.morphs[form]) == "table" and Vanity.morphs[form].pose)
+        local poseStatus = string.format("%s-%s", c.border, c.text)
+        if rawPose == "none" then
+            poseStatus = string.format("%s[None]<reset>", c.text)
+        elseif Vanity.poses[prof.pose] then
+            poseStatus = string.format("%s[%s]<reset>", c.highlight, prof.pose)
+        elseif rawPose then
+            poseStatus = string.format("%s[%s?]<reset>", c.warning, rawPose)
+        end
+
+        local vocalStatus = string.format("%s-%s", c.border, c.text)
+        if prof.voice and Vanity.voices[prof.voice] then
+            vocalStatus = string.format("%s[V:%s]<reset>", c.highlight, prof.voice)
+        elseif prof.accent and Vanity.accents[prof.accent] then
+            vocalStatus = string.format("%s[A:%s]<reset>", c.highlight, prof.accent)
+        elseif prof.voice then
+            vocalStatus = string.format("%s[V:%s?]<reset>", c.warning, prof.voice)
+        elseif prof.accent then
+            vocalStatus = string.format("%s[A:%s?]<reset>", c.warning, prof.accent)
+        end
+
+        cecho(string.format("  %s%-12s<reset> %-29s %-29s %-29s\n",
+            c.text, form:gsub("^%l", string.upper), descStatus, poseStatus, vocalStatus))
     end
 
-    if count == 0 then
-        cecho(string.format("\n  %sNo custom morph mappings configured.<reset>\n", c.text))
-        cecho(string.format("  %s(By default, morphing checks for a description keyword matching the form name, e.g. 'squirrel'.)<reset>\n", c.text))
-        cecho(string.format("  %sTo map a custom keyword: %svanity morph map <form> <keyword><reset>\n", c.text, c.highlight))
-    end
-    cecho(string.format("\n%s=======================================================================<reset>\n", c.border))
+    cecho(string.format("\n%sTip: Items marked '-' will match any saved item sharing the animal's name.<reset>\n", c.warning))
+    cecho(string.format("%sSyntax: vanity morph map <form> <desc|pose|voice|accent> <keyword><reset>\n", c.warning))
+    cecho(string.format("%s        vanity morph unmap <form> [desc|pose|voice|accent]<reset>\n", c.warning))
+    cecho(string.format("%s================================================================================<reset>\n", c.border))
 end
 
 function Vanity.onSkillGroups()
@@ -1884,7 +1989,7 @@ function Vanity.handleCommand(args)
         local applyComplex = string.match(args, "^[Aa][Pp][Pp][Ll][Yy]$")
         
         -- Morphs
-        local morphMapTargetType, morphMapTargetForm, morphMapTargetKey = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Mm][Aa][Pp]%s+([%w%-_]+)%s+(%a+)%s+([%w%-_]+)$")
+        local morphMapForm3, morphMapType3, morphMapKey3 = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Mm][Aa][Pp]%s+([%w%-_]+)%s+(%a+)%s+([%w%-_]+)$")
         local morphMapForm, morphMapKey = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Mm][Aa][Pp]%s+([%w%-_]+)%s+([%w%-_]+)$")
         local morphUnmapForm, morphUnmapTarget = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Uu][Nn][Mm][Aa][Pp]%s+([%w%-_]+)%s*(%a*)$")
         local morphList = string.match(args, "^[Mm][Oo][Rr][Pp][Hh]%s+[Ll][Ii][Ss][Tt]$")
@@ -1942,8 +2047,8 @@ function Vanity.handleCommand(args)
         elseif phraseSetNum then Vanity.setSlot(phraseSetNum, phraseSetKey)
         elseif applyComplex then Vanity.useComplexDescription()
         
-        elseif morphMapTargetType and morphMapTargetForm and morphMapTargetKey then
-            Vanity.mapMorph(morphMapTargetType, morphMapTargetForm, morphMapTargetKey)
+        elseif morphMapForm3 and morphMapType3 and morphMapKey3 then
+            Vanity.mapMorph(morphMapForm3, morphMapType3, morphMapKey3)
         elseif morphMapForm and morphMapKey then Vanity.mapMorph(morphMapForm, morphMapKey)
         elseif morphUnmapForm then Vanity.unmapMorph(morphUnmapForm, morphUnmapTarget ~= "" and morphUnmapTarget or nil)
         elseif morphList then Vanity.listMorphs()
